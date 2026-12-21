@@ -9,6 +9,7 @@
 #include <math.h>
 #include <limits.h>
 
-double vegas_integration(double* borne_inf, double* borne_sup, double (*f)(double* x,int D), int N, int K, int D, double precision, double alpha);
+double vegas_integration(double* borne_inf, double* borne_sup, double (*f)(double* x,int D), int N, int K, int D, double precision, double alpha, int M);
+
 
 #endif

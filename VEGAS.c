@@ -56,7 +56,6 @@ double evaluate_integral(double (*f)(double* x, int D), int D, int N, double** i
     // Somme des (f/p)/N^D = f*(delta x1)* ... *(delta xD)
     for(int i = 0;i<pow_int(N,D);i++){
         int* indices = conv(i,N,D);
-
         double delta = 1;
         for(int d=0;d<D;d++){
             x[d] = X[d][indices[d]];
@@ -91,12 +90,12 @@ double evaluate_second_moment(double (*f)(double* x, int D), int D, int N, doubl
             delta *= (increments[d][indices[d]+1] - increments[d][indices[d]]);
         }
 
-        S2 += f(x,D)*delta*f(x,D)*delta;
+        S2 += f(x,D)*delta*f(x,D)*delta*pow_int(N,D);
 
         free(indices);
     }
 
-    return S2*pow_int(N,D);
+    return S2;
 }
 
 //Compute the coefficients fi,d to further refine the increments
@@ -113,7 +112,8 @@ double f_id(double (*f)(double* x, int D), double** X,int D, int d, int N, int n
         double delta = 1;
         for(int e=0;e<D;e++){
 
-            if(e!=d) delta *= (increments[e][indices[e]+1] - increments[e][indices[e]]);
+            if(e<d) delta *= (increments[e][indices[e]+1] - increments[e][indices[e]]);
+            if(e>d) delta *= (increments[e][indices[e-1]+1] - increments[e][indices[e-1]]);
 
             if(e<d) x[e] = X[e][indices[e]];
             else if(e==d) x[e] = X[e][n];
@@ -129,41 +129,27 @@ double f_id(double (*f)(double* x, int D), double** X,int D, int d, int N, int n
     return sqrt(f_2);
 }
 
-//Updates the increments table (adaptive Monte-Carlo)
+//Updates the increments array (adaptive Monte-Carlo)
 void update_increments(double** increments, int N, int D, int K, int m[D][N]){
 
     double temp[D][N];
 
-    for(int d=0 ; d<D ; d++){
-
-        int k = 0; //Index of the current segment
-        int r = m[d][0]; //Rest of subincrements left on the current segment
-        
-        for(int i = 1 ; i<N ;i++){
-            int count = 0;
-
-            while(count < K/N){
-                if(r + count < K/N){
-                    k++;
-                    count += r;
-                    r = m[d][k];
-                }else{
-                    temp[d][i] = increments[d][k] + (increments[d][k+1] - increments[d][k])*(m[d][k] - r + K/N - count)/m[d][k];
-                    count += K/N - count;
-                }
-            }
-        }
-
-        //Copy of the temp table to increments now that the computation is done
+    for(int d=0; d<D; d++){
+        double total=0; for(int k=0;k<N;k++) total+=m[d][k];
+        double per = total/N, used = 0; int k = 0;
         for(int i=1;i<N;i++){
-            increments[d][i] = temp[d][i];
+            double need = per;
+            while(need > m[d][k]-used){ need -= m[d][k]-used; k++; used = 0; }
+            used += need;
+            temp[d][i] = increments[d][k] + (increments[d][k+1]-increments[d][k])*used/m[d][k];
         }
+        for(int i=1;i<N;i++) increments[d][i]=temp[d][i];
     }
 }
 
 
 //Main function
-double vegas_integration(double* borne_inf, double* borne_sup, double (*f)(double* x, int D), int N, int K, int D, double precision, double alpha){
+double vegas_integration(double* borne_inf, double* borne_sup, double (*f)(double* x, int D), int N, int K, int D, double precision, double alpha, int M){
     
     //Initialize the scheme with uniform probability density
 
@@ -190,60 +176,103 @@ double vegas_integration(double* borne_inf, double* borne_sup, double (*f)(doubl
     //Integral calculated at each loop turn
     double I;
 
-    //Second moment calculated at each loop turn
-    double S2;
+    //Moments calculated at each loop turn
+    double S1,S2;
 
     //Useful quantity
-    double s = 0;
+ //   double s = 0;
+    double sum_w = 0; //sum of the inverse of weights 
+    double sum_wI = 0; // sum of the evaluation of integral over I
 
 
     /*UTILITY FOR THE COMPUTING*/
     //Numbers of subincrements
     int m[D][N];
 
-    //Coefficients used to compute the subincrements
-    double c[N];
+    int n = 0; //Loop count
 
     //Iteration loop
     while(error_cumulative>precision){
 
+        /*VESTIGES
         double** X = tirages(increments,N,D); //Random draws of the X values
 
         I = evaluate_integral(f,D,N,increments,X); //Computing of the I value at these steps
         S2 = evaluate_second_moment(f,D,N,increments,X);
         error = (S2 - I*I)/(pow_int(N,D) - 1);  //Computing the variance for this loop turn
-
-        I_cumulative = (s/(s+ (I*I)/(error))) * I_cumulative + I * (I*I/error)/s; //Update of the cumulative integral value
+        I_cumulative = (s/(s+ (I*I)/(error))) * I_cumulative + I * (I*I/error)/(s+ (I*I)/(error)); //Update of the cumulative integral value
         error_cumulative = I_cumulative * I_cumulative * (s + (I*I)/error); //Update of the cumulative error
 
-        s += (I*I)/error;//Update of the sum
+        s += (I*I)/error;//Update of the sum*/ 
 
+        S1 = 0;//Initialization of moments
+        S2 = 0;
+        double dsum[D][N]; //Stocke la somme pour chaque parcelle
+        for(int i=0 ; i<N ;i++) for(int d=0; d<D; d++) dsum[d][i] =0;
+
+        for(int p=0; p<M; p++){
+            int idx[D]; double x[D], w = 1;
+            for(int d=0; d<D; d++){
+                idx[d] = rand() % N;
+                double lo = increments[d][idx[d]], hi = increments[d][idx[d]+1];
+                x[d] = lo + (hi-lo)*((double)rand()/RAND_MAX);
+                w *= N*(hi-lo);                       // 1/p
+            }
+            double fw = f(x,D)*w;
+            S1 += fw;  S2 += fw*fw;
+            for(int d=0; d<D; d++) dsum[d][idx[d]] += fw*fw;
+        }
+
+        I = S1/M;
+        error = (S2/M - I*I)/(M-1);
+
+        sum_w  += 1.0/error;
+        sum_wI += I/error;
+        I_cumulative = sum_wI/sum_w;
+        error_cumulative = sqrt(1.0/sum_w);
+
+        //DEBUG
+        /*printf("Evaluation %d :\n",n);
+        printf(" - Integral evaluation : I = %f \n",I);
+        printf(" - Second moment evaluation : S2 = %f\n",S2);
+        printf(" - Error evaluation : sigma = %f \n",error);
+        printf(" - Cumulative integral evaluation : I_c = %f \n",I_cumulative);
+        printf(" - Cumulative error evaluation : sigma_c = %f \n",error_cumulative);*/
+
+        /*VESTIGES
         //Computing of the subincrements
         for(int d=0; d<D; d++){
 
-            int sum = 0; //sums of the coefficients
+            double sum = 0; //sums of the coefficients
 
             //precomputing coefficients
             for(int i=0 ; i<N ; i++){
-                c[i] = f_id(f,X,D,d,N,i,increments) * (increments[d][i+1] - increments[d][i]);
-                sum += c[i];
+                sum += dsum[d][i];
             }
 
             //effectively computing subincrements number mdi
             for(int i=0 ; i<N ; i++){
-                double arg = (K * (int) (c[i]/sum));
-                m[d][i] = K* pow((arg - 1)/ log(arg) , alpha);
+                double r = dsum[d][i]/sum;                        // sum must be double
+                double w = (r<=0) ? 0 : (r>=1 ? 1 : pow((r-1)/log(r), alpha)); // Claude correction to ensure no division over 0
+                m[d][i] = (int)(K*w) + 1;                   // +1 guarantees m >= 1 (no division by 0 later)
+            }
+        }*/
+
+        for(int d=0; d<D; d++){
+            double sum = 0;
+            for(int i=0; i<N; i++) sum += dsum[d][i];
+            if(sum <= 0) continue;                    // nothing sampled usefully, keep grid
+            for(int i=0; i<N; i++){
+                double r = dsum[d][i]/sum;            // use sqrt(dsum) if you follow Lepage exactly
+                double wt = (r<=0) ? 0 : (r>=1 ? 1 : pow((r-1)/log(r), alpha));
+                m[d][i] = (int)(K*wt) + 1;            // m >= 1
             }
         }
 
         //Updating the increments
         update_increments(increments,N,D,K,m);
 
-        //Frees memory for next loop turn
-        for(int d=0 ; d<D ; d++){
-            free(X[d]);
-        }
-        free(X);
+        n++;
     }
 
 
